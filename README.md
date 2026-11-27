@@ -7,7 +7,7 @@ tools have separate development dependencies. See LICENSE and THIRD_PARTY_LICENS
 ## Install
 
 ```sh
-go get ohauthcat.com/sdk-go@v0.0.2
+go get ohauthcat.com/sdk-go@v0.0.3
 ```
 
 
@@ -42,7 +42,7 @@ exhaustion. Duplicate items may be returned by the service.
 Constructor configuration is copied and validated. OhAuthCat-Version is omitted
 unless an optional `1.x` API version is configured. Requests have a total context
 deadline and bounded response bodies. GET/HEAD and writes whose pinned contract
-honors Idempotency-Key may retry bounded 429/503 responses with the same key.
+honor Idempotency-Key retry transient failures (network errors, 408, 409 `idempotency_key_in_progress`, 429, 500, 502, 503, 504, 520, 522, 524) with the same key: up to 4 attempts by default (`MaxRetries`), 300 ms exponential backoff with jitter, Retry-After honoured and capped at 30 s. Other writes retry only connection failures that never reached the server.
 Code exchange never retries: reusing a consumed code can revoke the earlier grant.
 Custom HTTP transports and response bodies must honor contexts in Do/Read/Close.
 The SDK does not create cancellation goroutines to hide a blocking custom body.

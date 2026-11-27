@@ -131,7 +131,7 @@ func NewClient(config ClientConfig) (*Client, error) {
 	if config.Timeout < 0 || config.Timeout > 5*time.Minute {
 		return nil, requestFailure("configuration_invalid")
 	}
-	retries := 2
+	retries := 3
 	if config.MaxRetries != nil {
 		retries = *config.MaxRetries
 	}
@@ -359,7 +359,7 @@ func (c *Client) prepare(route operationRoute, input requestInput) (string, http
 	if input.AccessToken != "" && route.Auth != "accessToken" {
 		return "", nil, requestFailure("request_invalid")
 	}
-	headers := http.Header{"Authorization": {"Bearer " + token}, "Accept": {route.Media}, "User-Agent": {"ohauthcat-sdk-go/0.0.2"}}
+	headers := http.Header{"Authorization": {"Bearer " + token}, "Accept": {route.Media}, "User-Agent": {"ohauthcat-sdk-go/0.0.3"}}
 	if c.config.APIVersion != "" {
 		headers.Set("OhAuthCat-Version", c.config.APIVersion)
 	}
@@ -547,6 +547,14 @@ func (c *Client) requestOne(parent context.Context, operation string, input requ
 			if response != nil && response.Body != nil {
 				_ = response.Body.Close()
 			}
+			// With standby enabled, edge failures go to the standby switch in request
+			// instead, so retries never stack across the two layers.
+			if !c.standby.enabled && ctx.Err() == nil && attempt < c.retries && operation != "exchangeSsoCode" && (retryEligible(operation, route, headers) || preConnectionFailure(err)) {
+				if err := waitContext(ctx, retryDelay("", attempt, time.Now())); err != nil {
+					return result, contextFailure(ctx, result)
+				}
+				continue
+			}
 			return result, contextFailure(ctx, result)
 		}
 		if ctx.Err() != nil {
@@ -556,11 +564,20 @@ func (c *Client) requestOne(parent context.Context, operation string, input requ
 		if !onStandby && (response.StatusCode == 429 || response.StatusCode == 503) {
 			c.standby.success(revision)
 		}
-		if retryEligible(operation, route, headers) && (response.StatusCode == 429 || response.StatusCode == 503) && attempt < c.retries {
-			if response.Body.Close() != nil {
-				return result, responseFailure("transport_error", result)
-			}
+		data, readErr := io.ReadAll(io.LimitReader(response.Body, 1024*1024+1))
+		closeErr := response.Body.Close()
+		if ctx.Err() != nil {
+			return result, contextFailure(ctx, result)
+		}
+		if readErr != nil || closeErr != nil {
+			return result, responseFailure("transport_error", result)
+		}
+		edgeStatus := response.StatusCode >= 520 && response.StatusCode <= 539
+		if retryEligible(operation, route, headers) && retryableStatus(response.StatusCode, data) && (!edgeStatus || !c.standby.enabled) && attempt < c.retries {
 			delay := retryDelay(response.Header.Get("Retry-After"), attempt, time.Now())
+			if delay > maxRetryWait {
+				delay = maxRetryWait
+			}
 			deadline, _ := ctx.Deadline()
 			if delay >= time.Until(deadline) {
 				return result, responseFailure("request_timeout", result)
@@ -569,14 +586,6 @@ func (c *Client) requestOne(parent context.Context, operation string, input requ
 				return result, contextFailure(ctx, result)
 			}
 			continue
-		}
-		data, readErr := io.ReadAll(io.LimitReader(response.Body, 1024*1024+1))
-		closeErr := response.Body.Close()
-		if ctx.Err() != nil {
-			return result, contextFailure(ctx, result)
-		}
-		if readErr != nil || closeErr != nil {
-			return result, responseFailure("transport_error", result)
 		}
 		if len(data) > 1024*1024 {
 			return result, responseFailure("response_invalid", result)
@@ -613,6 +622,37 @@ func safeRequestID(value string) string {
 		return ""
 	}
 	return strings.TrimSpace(value)
+}
+
+// maxRetryWait caps a single wait between attempts, including a server's Retry-After.
+const maxRetryWait = 30 * time.Second
+
+// retryableStatus reports the transient statuses worth another attempt. Callers
+// only retry safe methods and keyed writes, so 500 is included here.
+func retryableStatus(status int, body []byte) bool {
+	switch status {
+	case 408, 429, 500, 502, 503, 504, 520, 522, 524:
+		return true
+	case 409:
+		var packet struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		return json.Unmarshal(body, &packet) == nil && packet.Error.Code == "idempotency_key_in_progress"
+	}
+	return false
+}
+
+// preConnectionFailure reports failures that happen before a request can reach
+// the server (DNS lookup, connection refused), so even an unkeyed write may be resent.
+func preConnectionFailure(err error) bool {
+	var dnsError *net.DNSError
+	if errors.As(err, &dnsError) {
+		return true
+	}
+	var opError *net.OpError
+	return errors.As(err, &opError) && opError.Op == "dial"
 }
 
 func retryEligible(operation string, route operationRoute, headers http.Header) bool {
@@ -661,10 +701,7 @@ func retryDelay(header string, attempt int, now time.Time) time.Duration {
 	if attempt > 4 {
 		attempt = 4
 	}
-	limit := time.Second * time.Duration(1<<attempt)
-	if limit > 10*time.Second {
-		limit = 10 * time.Second
-	}
+	limit := 300 * time.Millisecond * time.Duration(1<<attempt)
 	var random [1]byte
 	_, _ = rand.Read(random[:])
 	return limit/2 + time.Duration(float64(limit/2)*float64(random[0])/255)

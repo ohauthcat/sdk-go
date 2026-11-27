@@ -2,6 +2,9 @@ module ohauthcat.com/sdk-go
 
 go 1.26.0
 
+// v0.0.2 predates the client retry contract and the idempotency_key_in_progress error code.
+retract v0.0.2
+
 toolchain go1.26.11
 
 tool (
