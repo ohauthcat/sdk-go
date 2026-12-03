@@ -7,9 +7,8 @@ tools have separate development dependencies. See LICENSE and THIRD_PARTY_LICENS
 ## Install
 
 ```sh
-go get ohauthcat.com/sdk-go@v0.0.3
+go get ohauthcat.com/sdk-go@v0.0.4
 ```
-
 
 Documentation: https://docs.ohauthcat.com. Licensed under the OhAuthCat SDK Licence (see `LICENSE`); third-party notices are in `THIRD_PARTY_LICENSES`.
 

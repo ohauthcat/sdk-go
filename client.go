@@ -359,7 +359,7 @@ func (c *Client) prepare(route operationRoute, input requestInput) (string, http
 	if input.AccessToken != "" && route.Auth != "accessToken" {
 		return "", nil, requestFailure("request_invalid")
 	}
-	headers := http.Header{"Authorization": {"Bearer " + token}, "Accept": {route.Media}, "User-Agent": {"ohauthcat-sdk-go/0.0.3"}}
+	headers := http.Header{"Authorization": {"Bearer " + token}, "Accept": {route.Media}, "User-Agent": {"ohauthcat-sdk-go/0.0.4"}}
 	if c.config.APIVersion != "" {
 		headers.Set("OhAuthCat-Version", c.config.APIVersion)
 	}
